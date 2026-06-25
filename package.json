@@ -1,0 +1,32 @@
+{
+  "name": "magaza-scrape",
+  "version": "1.0.0",
+  "description": "Azerbaijan IT stores product scraping & price comparison system (Techbar.az)",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "scrape": "node src/cli/scrape.js",
+    "scrape:one": "node src/cli/scrape.js --store",
+    "compare": "node src/cli/compare.js",
+    "stats": "node src/cli/stats.js",
+    "export": "node src/cli/export.js",
+    "seed": "node src/cli/seed.js",
+    "status": "node src/cli/status.js",
+    "cron": "node src/cron/schedule.js",
+    "pipeline": "node src/cli/pipeline.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "cors": "^2.8.5",
+    "exceljs": "^4.4.0",
+    "express": "^4.19.2",
+    "node-cron": "^3.0.3",
+    "playwright": "^1.45.0"
+  },
+  "devDependencies": {}
+}
