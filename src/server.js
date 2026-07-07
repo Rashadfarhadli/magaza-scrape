@@ -26,13 +26,18 @@ import { fileURLToPath } from 'node:url';
 
 import {
   listStoresWithData, loadStoreProducts, loadStoreCategories,
-  readJSON, paths, ROOT, DATA_DIR,
+  readJSON, paths, ROOT, DATA_DIR, ensureDir,
 } from './utils/storage.js';
 import { parsePrice } from './utils/normalize.js';
 import { runComparison } from './comparison/techbarComparison.js';
 import { runStatistics } from './statistics/statistics.js';
-import { exportAll } from './export/excelExport.js';
+import {
+  exportAll, exportProducts, exportComparison, exportStatistics,
+} from './export/excelExport.js';
 import { runPipeline } from './pipeline.js';
+import { scrapeStore, refreshDerived } from './scrapers/index.js';
+import { getStore, ALL_STORES, STORE_LIST, TECHBAR } from '../config/stores.js';
+import { initScheduler, getSchedule, setSchedule, runNow, stopScraping } from './scheduler.js';
 import { createLogger } from './utils/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -185,7 +190,23 @@ app.get('/api/products', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/comparison', asyncRoute(async (_req, res) => {
-  res.json(await readJSON(paths.comparison, { items: [] }));
+  // Return matched items only (lighter); Techbar-only list has its own endpoint.
+  const data = await readJSON(paths.comparison, { items: [] });
+  const { techbar_only, ...rest } = data;
+  res.json({ ...rest, techbar_only_total: (techbar_only || []).length });
+}));
+
+// Products Techbar sells that no other store has in stock (clickable links).
+app.get('/api/comparison/techbar-only', asyncRoute(async (req, res) => {
+  const data = await readJSON(paths.comparison, { techbar_only: [] });
+  let list = data.techbar_only || [];
+  const q = req.query.q ? String(req.query.q).toLowerCase() : null;
+  if (q) list = list.filter((p) => `${p.product} ${p.brand} ${p.sku} ${p.category}`.toLowerCase().includes(q));
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
+  const total = list.length;
+  const items = list.slice((page - 1) * pageSize, page * pageSize);
+  res.json({ total, page, pageSize, pages: Math.ceil(total / pageSize), items });
 }));
 
 app.get('/api/statistics/:kind', asyncRoute(async (req, res) => {
@@ -242,16 +263,131 @@ app.post('/api/export', asyncRoute(async (_req, res) => {
 }));
 
 app.get('/api/export/:file', asyncRoute(async (req, res) => {
-  const allowed = { products: 'products.xlsx', comparison: 'comparison.xlsx', statistics: 'statistics.xlsx' };
-  const fileName = allowed[req.params.file];
-  if (!fileName) return res.status(404).json({ error: 'unknown export' });
-  const filePath = path.join(paths.exportsDir, fileName);
-  try {
-    await fs.access(filePath);
-  } catch {
-    await exportAll(); // generate on demand if missing
+  const builders = {
+    products: { file: 'products.xlsx', build: exportProducts },
+    comparison: { file: 'comparison.xlsx', build: exportComparison },
+    statistics: { file: 'statistics.xlsx', build: exportStatistics },
+  };
+  const spec = builders[req.params.file];
+  if (!spec) return res.status(404).json({ error: 'unknown export' });
+  const filePath = path.join(paths.exportsDir, spec.file);
+  // Always regenerate FRESH so the download reflects the current data, never a
+  // stale export from an earlier comparison/scrape.
+  await ensureDir(paths.exportsDir);
+  await spec.build(filePath);
+  res.download(filePath, spec.file);
+}));
+
+// ---- on-demand per-store scrape (dashboard button) --------------------------
+
+let scrapeState = {
+  running: false, slug: null, store: null, phase: 'idle',
+  saved: 0, total: null, status: null, startedAt: null, finishedAt: null, error: null,
+};
+
+// List of stores the dashboard can offer in the dropdown (+ an "all" option).
+app.get('/api/scrape/stores', (_req, res) => {
+  res.json([
+    { slug: 'all', name: 'Bütün mağazalar', baseUrl: '' },
+    ...Object.values(ALL_STORES).map((s) => ({ slug: s.slug, name: s.name, baseUrl: s.baseUrl })),
+  ]);
+});
+
+app.get('/api/scrape/status', (_req, res) => res.json(scrapeState));
+
+// Scrape EVERY store sequentially. Tracks the current store + overall progress.
+app.post('/api/scrape/all', asyncRoute(async (_req, res) => {
+  if (scrapeState.running) return res.status(409).json({ error: 'a scrape is already running', state: scrapeState });
+  const targets = [...STORE_LIST.filter((s) => s.enabled), TECHBAR];
+  scrapeState = {
+    running: true, slug: 'all', store: 'Bütün mağazalar', phase: 'starting',
+    saved: 0, total: null, status: null, allMode: true,
+    storeIndex: 0, storeTotal: targets.length, currentStore: null, kept: [],
+    startedAt: new Date().toISOString(), finishedAt: null, error: null,
+  };
+  res.status(202).json({ ok: true, message: 'scraping all stores…', state: scrapeState });
+
+  (async () => {
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      scrapeState = { ...scrapeState, currentStore: t.name, storeIndex: i + 1, phase: 'fetching', saved: 0, total: null };
+      const onProgress = (p) => { scrapeState = { ...scrapeState, saved: p.saved ?? scrapeState.saved, total: p.total ?? scrapeState.total }; };
+      const ds = await scrapeStore(t.slug, { refresh: false, onProgress }).catch(() => null);
+      if (ds?.rejected) scrapeState = { ...scrapeState, kept: [...scrapeState.kept, t.name] };
+    }
+    scrapeState = { ...scrapeState, phase: 'refreshing', currentStore: null };
+    await refreshDerived({ comparison: true });
+    scrapeState = { ...scrapeState, running: false, phase: 'done', status: 'success', finishedAt: new Date().toISOString() };
+  })().catch((err) => {
+    scrapeState = { ...scrapeState, running: false, phase: 'error', status: 'error', error: err.message, finishedAt: new Date().toISOString() };
+  });
+}));
+
+// Start scraping ONE store, async. Live progress is pollable at /scrape/status.
+// On completion scrapeStore() already refreshes statistics + comparison, so the
+// dashboard reflects the new prices automatically.
+app.post('/api/scrape/:slug', asyncRoute(async (req, res) => {
+  const config = getStore(req.params.slug);
+  if (!config) return res.status(404).json({ error: `unknown store: ${req.params.slug}` });
+  if (scrapeState.running) return res.status(409).json({ error: 'a scrape is already running', state: scrapeState });
+
+  scrapeState = {
+    running: true, slug: config.slug, store: config.name, phase: 'starting',
+    saved: 0, total: null, status: null,
+    startedAt: new Date().toISOString(), finishedAt: null, error: null,
+  };
+  res.status(202).json({ ok: true, message: `scraping ${config.name}…`, state: scrapeState });
+
+  const onProgress = (p) => {
+    scrapeState = { ...scrapeState, phase: p.phase || scrapeState.phase, saved: p.saved ?? scrapeState.saved, total: p.total ?? scrapeState.total };
+  };
+
+  // Fire and forget; scrapeStore refreshes derived data when done.
+  scrapeStore(config.slug, { onProgress })
+    .then((dataset) => {
+      if (dataset?.rejected) {
+        // Scrape came back empty/too small — old data was kept on purpose.
+        scrapeState = {
+          ...scrapeState, running: false, phase: 'error', status: 'rejected',
+          saved: dataset.prevCount,
+          error: `Scrape ${dataset.newCount} məhsul qaytardı (əvvəl ${dataset.prevCount}). Köhnə data saxlanıldı — sayt yavaş ola bilər, yenidən cəhd et.`,
+          finishedAt: new Date().toISOString(),
+        };
+        return;
+      }
+      scrapeState = {
+        ...scrapeState, running: false, phase: 'done',
+        saved: dataset?.products?.length ?? scrapeState.saved,
+        status: dataset?.stats?.scrape_status || 'success',
+        finishedAt: new Date().toISOString(),
+      };
+    })
+    .catch((err) => {
+      scrapeState = { ...scrapeState, running: false, phase: 'error', status: 'error', error: err.message, finishedAt: new Date().toISOString() };
+    });
+}));
+
+// ---- scheduled scrape (daily, user-set time) --------------------------------
+
+app.get('/api/schedule', asyncRoute(async (_req, res) => res.json(getSchedule())));
+
+app.post('/api/schedule', asyncRoute(async (req, res) => {
+  const { mode, at, time } = req.body || {};
+  if (mode && !['off', 'once', 'daily'].includes(mode)) {
+    return res.status(400).json({ error: "mode must be 'off' | 'once' | 'daily'" });
   }
-  res.download(filePath, fileName);
+  if (time != null && !/^\d{1,2}:\d{2}$/.test(time)) {
+    return res.status(400).json({ error: 'time must be HH:MM' });
+  }
+  res.json(await setSchedule({ mode, at, time }));
+}));
+
+app.post('/api/schedule/run-now', asyncRoute(async (_req, res) => res.json(runNow())));
+
+// Stop a running scheduled/full scrape (kills the child process tree).
+app.post('/api/schedule/stop', asyncRoute(async (_req, res) => {
+  const r = stopScraping();
+  res.json({ ...r, schedule: getSchedule() });
 }));
 
 // ---- run pipeline -----------------------------------------------------------
@@ -274,9 +410,17 @@ app.post('/api/run', asyncRoute(async (req, res) => {
 
 // Lightweight endpoints to rebuild derived data without scraping.
 app.post('/api/rebuild', asyncRoute(async (_req, res) => {
-  await runComparison();
+  const comparison = await runComparison();
   await runStatistics();
-  res.json({ ok: true });
+  // Regenerate the Excel exports so a download reflects the new comparison.
+  await ensureDir(paths.exportsDir);
+  await exportComparison(path.join(paths.exportsDir, 'comparison.xlsx'));
+  await exportStatistics(path.join(paths.exportsDir, 'statistics.xlsx'));
+  res.json({
+    ok: true,
+    comparison_count: comparison.length,
+    finished_at: new Date().toISOString(),
+  });
 }));
 
 // ---- static dashboard -------------------------------------------------------
@@ -290,7 +434,9 @@ app.get('*', (req, res, next) => {
   });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   log.ok(`API listening on http://localhost:${PORT}`);
   log.info(`dashboard (if built) served from ${distDir}`);
+  const sch = await initScheduler();
+  if (sch.enabled) log.info(`scheduled daily scrape at ${sch.time}`);
 });

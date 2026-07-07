@@ -5,10 +5,13 @@
 
 import { BaseScraper } from './BaseScraper.js';
 import { scrapeTechbar } from './stores/techbar.js';
+import { scrapeDeltastore } from './stores/deltastore.js';
 import { ALL_STORES, STORE_LIST, TECHBAR, getStore } from '../../config/stores.js';
-import { saveStoreData } from '../utils/storage.js';
+import path from 'node:path';
+import { saveStoreData, loadStoreProducts, paths, ensureDir } from '../utils/storage.js';
 import { runStatistics } from '../statistics/statistics.js';
 import { runComparison } from '../comparison/techbarComparison.js';
+import { exportComparison, exportStatistics } from '../export/excelExport.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('scrape');
@@ -16,8 +19,9 @@ const log = createLogger('scrape');
 /**
  * Rebuild the derived data the dashboard reads (statistics + Techbar
  * comparison) so the UI reflects whatever is on disk right after a scrape.
- * `comparison` is the expensive part, so callers can skip it mid-run and do it
- * once at the end.
+ * Also regenerates the comparison + statistics Excel files so a download always
+ * matches the latest comparison. `comparison` is the expensive part, so callers
+ * can skip it mid-run and do it once at the end.
  */
 export async function refreshDerived({ comparison = true } = {}) {
   if (comparison) {
@@ -32,6 +36,14 @@ export async function refreshDerived({ comparison = true } = {}) {
   } catch (err) {
     log.warn(`statistics rebuild failed: ${err.message}`);
   }
+  // Auto-refresh the Excel exports so they never lag behind the comparison.
+  try {
+    await ensureDir(paths.exportsDir);
+    await exportComparison(path.join(paths.exportsDir, 'comparison.xlsx'));
+    await exportStatistics(path.join(paths.exportsDir, 'statistics.xlsx'));
+  } catch (err) {
+    log.warn(`excel refresh failed: ${err.message}`);
+  }
 }
 
 /**
@@ -41,6 +53,11 @@ export async function refreshDerived({ comparison = true } = {}) {
  */
 const CUSTOM_SCRAPERS = {
   techbar: scrapeTechbar,
+  deltastore: scrapeDeltastore,
+  // noutbuklar is WooCommerce and exposes the same public Store API as Techbar,
+  // so we reuse that fast, browser-free, reliably-stocked scraper (the slow
+  // HTML crawl kept getting rate-limited by the site).
+  noutbuklar: scrapeTechbar,
 };
 
 /**
@@ -58,28 +75,41 @@ export async function scrapeStore(slug, options = {}) {
   const refresh = options.refresh !== false;
 
   let dataset = null;
-  const custom = CUSTOM_SCRAPERS[slug];
-  if (custom) {
-    try {
+  let scraper = null;
+  try {
+    const custom = CUSTOM_SCRAPERS[slug];
+    if (custom) {
       dataset = await custom(config, options);
-      await saveStoreData(slug, dataset);
-      log.ok(`${config.name}: saved ${dataset.products.length} products`);
-    } catch (err) {
-      log.error(`${config.name} failed: ${err.stack || err.message}`);
-      return null;
-    }
-  } else {
-    const scraper = new BaseScraper(config, options);
-    try {
+    } else {
+      scraper = new BaseScraper(config, options);
       dataset = await scraper.scrape();
-      await saveStoreData(slug, dataset);
-      log.ok(`${config.name}: saved ${dataset.products.length} products`);
-    } catch (err) {
-      log.error(`${config.name} failed: ${err.stack || err.message}`);
-      await scraper.close().catch(() => {});
-      return null;
     }
+  } catch (err) {
+    log.error(`${config.name} failed: ${err.stack || err.message}`);
+    await scraper?.close().catch(() => {});
+    return null;
   }
+
+  // Data-safety guard: a timed-out / blocked scrape can come back empty. Never
+  // let that overwrite good data. We judge FAILURE by how many product URLs we
+  // couldn't fetch (missing_products / products_found) — NOT by the saved count,
+  // because saving only in-stock products legitimately reduces the total.
+  const newCount = dataset?.products?.length || 0;
+  const prevCount = (await loadStoreProducts(slug)).length;
+  const found = dataset?.stats?.products_found || 0;
+  const missing = dataset?.stats?.missing_products || 0;
+  const failRatio = found ? missing / found : 0;
+  const looksFailed = newCount === 0 || (found === 0 && prevCount >= 20) || failRatio > 0.3;
+  if (looksFailed) {
+    log.warn(
+      `${config.name}: scrape looks failed (saved ${newCount}, had ${prevCount}, ` +
+        `missing ${missing}/${found}) — keeping existing data, NOT overwriting.`,
+    );
+    return { ...dataset, rejected: true, prevCount, newCount };
+  }
+
+  await saveStoreData(slug, dataset);
+  log.ok(`${config.name}: saved ${newCount} products`);
 
   if (refresh) {
     log.info('refreshing statistics & comparison (dashboard auto-update)…');

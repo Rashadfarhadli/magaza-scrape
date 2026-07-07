@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, fmtAzn } from '../api.js';
-import { Spinner, ErrorBox, PageTitle, PercentBadge } from '../components/ui.jsx';
+import { Spinner, ErrorBox, PageTitle } from '../components/ui.jsx';
 
 function useDebounced(value, delay = 350) {
   const [v, setV] = useState(value);
@@ -87,15 +87,14 @@ export default function Products() {
                 <th className="px-4 py-3 font-semibold text-right">Qiymət</th>
                 <th className="px-4 py-3 font-semibold text-right">Techbar</th>
                 <th className="px-4 py-3 font-semibold text-right">Fərq</th>
-                <th className="px-4 py-3 font-semibold text-right">Faiz</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading && (
-                <tr><td colSpan="6"><Spinner /></td></tr>
+                <tr><td colSpan="5"><Spinner /></td></tr>
               )}
               {!loading && data?.items.length === 0 && (
-                <tr><td colSpan="6" className="px-4 py-10 text-center text-slate-400">Heç nə tapılmadı</td></tr>
+                <tr><td colSpan="5" className="px-4 py-10 text-center text-slate-400">Heç nə tapılmadı</td></tr>
               )}
               {!loading && data?.items.map((p, i) => (
                 <tr key={i} className="hover:bg-slate-50 cursor-pointer" onClick={() => setDetail(p)}>
@@ -107,7 +106,6 @@ export default function Products() {
                   <td className="px-4 py-3 text-right font-semibold text-slate-800">{fmtAzn(p.price)}</td>
                   <td className="px-4 py-3 text-right text-slate-500">{fmtAzn(p.techbar_price)}</td>
                   <td className="px-4 py-3 text-right text-slate-500">{p.difference != null ? fmtAzn(p.difference) : '—'}</td>
-                  <td className="px-4 py-3 text-right"><PercentBadge value={p.difference_percent} /></td>
                 </tr>
               ))}
             </tbody>

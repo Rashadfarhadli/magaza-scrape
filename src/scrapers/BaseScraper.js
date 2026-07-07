@@ -35,7 +35,7 @@ const DEFAULTS = {
   maxCategories: Number(process.env.MAX_CATEGORIES || 0) || Infinity,
   maxProductsPerCategory: Number(process.env.MAX_PRODUCTS_PER_CAT || 0) || Infinity,
   maxProductsTotal: Number(process.env.MAX_PRODUCTS_TOTAL || 0) || Infinity,
-  navTimeout: Number(process.env.NAV_TIMEOUT || 30000),
+  navTimeout: Number(process.env.NAV_TIMEOUT || 45000),
   requestDelay: Number(process.env.REQUEST_DELAY || 250),
   concurrency: Number(process.env.SCRAPE_CONCURRENCY || 4),
   // Recycle the browser context (release memory) after this many product pages.
@@ -47,6 +47,16 @@ export class BaseScraper {
   constructor(config, options = {}) {
     this.config = config;
     this.options = { ...DEFAULTS, ...options };
+    // Per-store navigation timeout (slow SPA storefronts need more) takes
+    // priority over the env/default, unless explicitly overridden in options.
+    if (config.navTimeout && options.navTimeout == null) {
+      this.options.navTimeout = config.navTimeout;
+    }
+    // httpOnly stores use plain fetch (no browser memory limit), so we can run
+    // more requests in parallel for a big speedup — unless the user set a value.
+    if (config.httpOnly && !process.env.SCRAPE_CONCURRENCY && options.concurrency == null) {
+      this.options.concurrency = 14;
+    }
     this.log = createLogger(config.slug);
     this.browser = null;
     this.context = null;
@@ -111,6 +121,26 @@ export class BaseScraper {
   }
 
   async fetchHTML(url, overrides = {}) {
+    // Fast path: fully server-rendered stores don't need a browser at all. A
+    // plain HTTP fetch + Cheerio is 3-10x faster (no Chromium page per product).
+    if (this.config.httpOnly && overrides.httpOnly !== false) {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+              '(KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml',
+          },
+          signal: AbortSignal.timeout(this.options.navTimeout),
+        });
+        if (res.ok) return await res.text();
+        // fall through to the browser on non-OK responses
+      } catch {
+        // fall through to the browser on network error
+      }
+    }
+
     const page = await this.context.newPage();
     try {
       // SPA storefronts need `networkidle` so client-rendered content settles;
@@ -535,7 +565,12 @@ export class BaseScraper {
     const brand =
       clean($(sel.brand).first().text()) || ld.brand || extractBrand(name);
     const model = extractModel(name);
-    const stock = cleanStock(clean($(sel.stock).first().text()) || ld.availability || '');
+    // Join ALL matched stock elements: some shops show separate warehouse/shop
+    // statuses (e.g. "Stokda: Mövcuddur" + "Dükanda: Bitib"). cleanStock then
+    // applies warehouse priority — available wins, so "in warehouse, sold out in
+    // shop" still counts as in stock.
+    const stockText = $(sel.stock).map((_, el) => $(el).text()).get().join(' ');
+    const stock = cleanStock(clean(stockText) || ld.availability || '');
 
     const discount =
       oldPrice && price && oldPrice > price
@@ -766,6 +801,7 @@ export class BaseScraper {
       allUrls = allUrls.slice(0, this.options.maxProductsTotal);
     }
     this.log.info(`total unique product URLs: ${allUrls.length} (sitemap ${sitemapCount})`);
+    this.options.onProgress?.({ phase: 'fetching', saved: 0, total: allUrls.length });
 
     // 3) Open every product page and parse it. Load failures are retried once.
     const products = [];
@@ -866,10 +902,14 @@ export class BaseScraper {
           // products: those with a price or extracted specifications.
           const looksLikeProduct =
             product.price !== '' || Object.keys(product.specifications || {}).length > 0;
-          if (product.name && (!this.config.requireProduct || looksLikeProduct)) {
+          // Only save IN-STOCK products — a product that's sold out ("Stokda
+          // yoxdur") is not worth storing or comparing. Empty stock = unknown =
+          // kept (treated as available).
+          const outOfStock = product.stock === 'Stokda yoxdur';
+          if (product.name && (!this.config.requireProduct || looksLikeProduct) && !outOfStock) {
             products.push(product);
           } else {
-            filtered++; // loaded fine, just not a product page
+            filtered++; // not a product page, or out of stock
           }
         } catch (err) {
           this.log.debug(`product failed ${url}: ${err.message}`);
@@ -878,6 +918,7 @@ export class BaseScraper {
         }
       });
 
+      this.options.onProgress?.({ phase: 'fetching', saved: products.length, total: urls.length });
       if (start + batchSize < urls.length) {
         await this.newContext(); // release memory before the next batch
         if (global.gc) global.gc();
@@ -967,11 +1008,18 @@ function classifyComponents(parts) {
   return out;
 }
 
-/** Normalize a stock/availability value to a clean Azerbaijani label. */
+/**
+ * Normalize a stock/availability value to a clean Azerbaijani label.
+ *
+ * Patterns are diacritic-agnostic because the text is run through clean()
+ * first (which strips diacritics: "Mövcuddur" -> "Movcuddur"). Availability is
+ * checked FIRST so a product that's in the warehouse but sold out in the shop
+ * (e.g. "Stokda: Movcuddur  Dukanda: Bitib") still counts as in stock.
+ */
 function cleanStock(raw) {
   if (!raw) return '';
-  if (/InStock|in stock|mövcud|stokda var/i.test(raw)) return 'Stokda var';
-  if (/OutOfStock|SoldOut|out of stock|bitib|stokda yox/i.test(raw)) return 'Stokda yoxdur';
+  if (/InStock|in stock|m[öo]vcud|stokda var|anbarda var|ambarda var/i.test(raw)) return 'Stokda var';
+  if (/OutOfStock|SoldOut|out of stock|bit(ib|di)|t[üu]k[əe]n|stokda yox|yoxdur/i.test(raw)) return 'Stokda yoxdur';
   return raw.replace(/^https?:\/\/schema\.org\//i, '');
 }
 

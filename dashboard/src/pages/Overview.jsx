@@ -6,6 +6,7 @@ export default function Overview() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState('');
+  const [result, setResult] = useState(null); // { type, text }
 
   const load = () =>
     api.overview().then(setData).catch(setError);
@@ -20,22 +21,33 @@ export default function Overview() {
 
   async function rebuild() {
     setBusy('rebuild');
+    setResult({ type: 'info', text: 'Müqayisə hesablanır… (~1-2 dəqiqə, gözlə)' });
     try {
-      await api.run(false); // recompute comparison+stats+export from data on disk
-      // poll status briefly
-      let tries = 0;
-      while (tries++ < 30) {
-        const s = await api.runStatus();
-        if (!s.running) break;
-        await new Promise((r) => setTimeout(r, 800));
-      }
+      // /rebuild recomputes comparison + statistics and resolves WHEN DONE,
+      // returning the fresh count — so we know for sure it ran.
+      const r = await api.rebuild();
       await load();
-    } catch (e) { setError(e); } finally { setBusy(''); }
+      const time = new Date(r.finished_at || Date.now()).toLocaleTimeString('az-AZ');
+      setResult({
+        type: 'success',
+        text: `✅ Müqayisə yeniləndi: ${r.comparison_count} uyğunlaşdırılmış məhsul · ${time}`,
+      });
+    } catch (e) {
+      setResult({ type: 'error', text: `❌ Xəta: ${e.message}` });
+    } finally {
+      setBusy('');
+    }
   }
 
   async function makeExcel() {
     setBusy('excel');
-    try { await api.export(); } catch (e) { setError(e); } finally { setBusy(''); }
+    setResult({ type: 'info', text: 'Excel faylları hazırlanır…' });
+    try {
+      await api.export();
+      setResult({ type: 'success', text: '✅ Excel faylları hazırdır (aşağıdan yüklə).' });
+    } catch (e) {
+      setResult({ type: 'error', text: `❌ Xəta: ${e.message}` });
+    } finally { setBusy(''); }
   }
 
   if (error) return <ErrorBox error={error} />;
@@ -53,6 +65,17 @@ export default function Overview() {
           </button>
         </div>
       </PageTitle>
+
+      {result && (
+        <div className={`mb-5 rounded-xl px-4 py-3 text-sm font-medium flex items-center gap-2 ${
+          result.type === 'success' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+            : result.type === 'error' ? 'bg-red-50 text-red-700 border border-red-200'
+              : 'bg-blue-50 text-blue-700 border border-blue-200'
+        }`}>
+          {result.type === 'info' && <span className="h-4 w-4 rounded-full border-2 border-blue-300 border-t-blue-600 animate-spin" />}
+          {result.text}
+        </div>
+      )}
 
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard title="Toplam məhsul" value={data.total_products?.toLocaleString('az-AZ')} icon="📦" accent="brand" />

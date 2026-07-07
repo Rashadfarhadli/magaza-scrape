@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Spinner, ErrorBox, PageTitle } from '../components/ui.jsx';
+import ScrapeControl from '../components/ScrapeControl.jsx';
+import ScheduleControl from '../components/ScheduleControl.jsx';
 
 const STORE_COLORS = ['bg-brand-600', 'bg-emerald-600', 'bg-amber-500', 'bg-violet-600', 'bg-rose-600', 'bg-cyan-600', 'bg-slate-700', 'bg-indigo-600'];
 
@@ -9,10 +11,12 @@ export default function Stores() {
   const [scrape, setScrape] = useState({});
   const [error, setError] = useState(null);
 
-  useEffect(() => {
+  const load = () => {
     api.stores().then(setStores).catch(setError);
     api.scrapeStats().then((d) => setScrape(d.stores || {})).catch(() => {});
-  }, []);
+  };
+
+  useEffect(() => { load(); }, []);
 
   if (error) return <ErrorBox error={error} />;
   if (!stores) return <Spinner />;
@@ -20,6 +24,8 @@ export default function Stores() {
   return (
     <div>
       <PageTitle title="Mağazalar" desc={`${stores.length} mağaza · məhsul, kateqoriya, scrape əhatəsi və doğrulama`} />
+      <ScrapeControl onDone={load} />
+      <ScheduleControl />
       <div className="grid gap-4 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
         {stores.map((s, i) => {
           const cats = Object.entries(s.categories || {}).sort((a, b) => b[1] - a[1]);
@@ -71,10 +77,14 @@ export default function Stores() {
   );
 }
 
-// Scrape coverage + verification: products_saved / expected, status pill.
+// Scrape coverage + verification. The percentage is the FETCH success rate
+// (how many product URLs were checked without failure) — NOT saved/found,
+// because we intentionally save only in-stock products, so saved is naturally
+// lower than the total number of URLs.
 function ScrapeBadge({ stats }) {
-  const expected = Math.max(stats.products_found || 0, stats.sitemap_products || 0, stats.products_saved || 0);
-  const pct = expected ? Math.round((stats.products_saved / expected) * 100) : 100;
+  const found = stats.products_found || stats.products_saved || 0;
+  const missing = stats.missing_products || 0;
+  const pct = found ? Math.round(((found - missing) / found) * 100) : 100;
   const colors = {
     success: 'bg-emerald-100 text-emerald-700',
     partial: 'bg-amber-100 text-amber-700',
@@ -89,10 +99,11 @@ function ScrapeBadge({ stats }) {
         </span>
       </div>
       <div className="grid grid-cols-3 gap-2 text-slate-500">
-        <div><div className="text-slate-800 font-bold">{stats.pages_scanned ?? '—'}</div>səhifə</div>
-        <div><div className="text-slate-800 font-bold">{stats.products_saved}</div>yığıldı</div>
+        <div><div className="text-slate-800 font-bold">{found}</div>yoxlanıldı</div>
+        <div><div className="text-slate-800 font-bold">{stats.products_saved}</div>stokda</div>
         <div><div className="text-slate-800 font-bold">{stats.missing_products}</div>çatışmır</div>
       </div>
+      <div className="mt-1 text-[11px] text-slate-400">Yalnız stokda olan məhsullar saxlanılır.</div>
     </div>
   );
 }

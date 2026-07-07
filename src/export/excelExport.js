@@ -102,8 +102,10 @@ export async function exportComparison(outPath) {
     { header: 'Məhsul', key: 'product' },
     { header: 'Brend', key: 'brand' },
     { header: 'Model', key: 'model' },
-    { header: 'SKU', key: 'sku' },
+    { header: 'Techbar SKU', key: 'sku' },
+    { header: 'Techbar link', key: 'techbar_url' },
     { header: 'Mağaza', key: 'store' },
+    { header: 'Mağaza linki', key: 'store_url' },
     { header: 'Kateqoriya', key: 'category' },
     { header: 'Qiymət', key: 'price' },
     { header: 'Techbar qiyməti', key: 'techbar_price' },
@@ -111,6 +113,13 @@ export async function exportComparison(outPath) {
     { header: 'Faiz', key: 'percent' },
   ];
   styleHeader(sheet.getRow(1));
+
+  const linkCell = (cell, url) => {
+    if (url) {
+      cell.value = { text: url, hyperlink: url };
+      cell.font = { color: { argb: 'FF2563EB' }, underline: true };
+    }
+  };
 
   for (const item of data.items || []) {
     for (const s of item.stores) {
@@ -128,6 +137,9 @@ export async function exportComparison(outPath) {
         difference: diff,
         percent: s.difference_percent != null ? `${s.difference_percent}%` : '',
       });
+      // Clickable Techbar + store product links.
+      linkCell(row.getCell('techbar_url'), item.techbar_url);
+      linkCell(row.getCell('store_url'), s.url);
       // Green when the store is cheaper than Techbar, red when pricier.
       if (s.difference_percent != null) {
         const argb = s.difference_percent < 0 ? 'FF15803D' : 'FFB91C1C';

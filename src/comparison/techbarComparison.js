@@ -50,6 +50,16 @@ export function diffPercent(techbarPrice, storePrice) {
 }
 
 /**
+ * Out of stock if the stock label explicitly says so; empty/"in stock" => available.
+ * Covers all the phrasings the stores use, e.g.
+ *   "Stokda yoxdur", "Tükənmişdir" / "Tukənmisdir" (notecomp), "out of stock".
+ */
+function isOutOfStock(stock) {
+  return /yoxdur|bit(ib|di)|t[üu]k[əe]n|out of stock|sold ?out|not in stock|m[öo]vcud deyil|unavailable/i
+    .test(stock || '');
+}
+
+/**
  * Build the full comparison dataset from data already on disk.
  * @returns {Promise<object[]>} array of comparison entries
  */
@@ -59,16 +69,23 @@ export async function buildComparison() {
     log.warn('no techbar data found — comparison will be empty');
   }
 
+  // Only compare Techbar products that Techbar itself has IN STOCK. A product
+  // that's sold out on Techbar ("Anbarda: Bitib, Mağazada: Bitib") is not
+  // purchasable, so there's nothing to compare. (Warehouse-available but
+  // shop-sold-out still counts as in stock — see isOutOfStock / cleanStock.)
   const techbarProducts = (await loadStoreProducts('techbar')).filter(
-    (p) => parsePrice(p.price) != null,
+    (p) => parsePrice(p.price) != null && !isOutOfStock(p.stock),
   );
   const competitorSlugs = allSlugs.filter((s) => s !== 'techbar');
 
-  // Pre-load all competitor products once (only those with a price).
+  // Pre-load all competitor products once — only those with a price AND in
+  // stock. We never compare against a product that's sold out elsewhere.
   const competitorProducts = [];
   for (const slug of competitorSlugs) {
     const items = await loadStoreProducts(slug);
-    for (const it of items) if (parsePrice(it.price) != null) competitorProducts.push(it);
+    for (const it of items) {
+      if (parsePrice(it.price) != null && !isOutOfStock(it.stock)) competitorProducts.push(it);
+    }
   }
 
   // Build a candidate index so each Techbar product is compared only against a
@@ -90,7 +107,13 @@ export async function buildComparison() {
   }
 
   const comparison = [];
+  const techbarOnly = []; // products Techbar sells that no other store has (in stock)
+  let i = 0;
   for (const tb of techbarProducts) {
+    // Yield to the event loop periodically so the API server stays responsive
+    // (this matching loop is CPU-heavy and would otherwise block /scrape/status).
+    if ((i++ & 255) === 0) await new Promise((r) => setImmediate(r));
+
     const techbarPrice = parsePrice(tb.price);
 
     // Gather a unique candidate set from the indexes.
@@ -105,46 +128,59 @@ export async function buildComparison() {
     pull(bySku.get(indexSku(tb.sku)));
     pull(byKey.get(indexModel(tb.model, tb.name)));
     pull(byKey.get(indexBrand(tb.brand, tb.name)));
-    if (!candidates.length) continue;
 
-    const matches = findMatches(tb, candidates).filter(
-      (m) => parsePrice(m.product.price) != null,
-    );
-    if (!matches.length) continue;
-
-    // One entry per competitor store; if a store has several matches keep the
-    // cheapest (best deal vs Techbar).
+    // One in-stock match per competitor store; keep the cheapest per store.
     const byStore = new Map();
-    for (const m of matches) {
-      const price = parsePrice(m.product.price);
-      // Plausibility guard: for fuzzy (non-SKU) matches, an enormous price gap
-      // almost always means the matcher paired two different variants. Trust
-      // exact SKU matches unconditionally; otherwise require the prices to be
-      // within a sane band (store between 40% and 250% of Techbar).
-      if (m.by !== 'sku') {
+    if (candidates.length) {
+      const matches = findMatches(tb, candidates).filter(
+        (m) => parsePrice(m.product.price) != null,
+      );
+      for (const m of matches) {
+        const price = parsePrice(m.product.price);
         const ratio = price / techbarPrice;
-        if (ratio < 0.4 || ratio > 2.5) continue;
-      }
-      const cur = byStore.get(m.product.store);
-      if (!cur || price < cur.price) {
-        byStore.set(m.product.store, {
-          name: m.product.store,
-          price,
-          url: m.product.url,
-          matched_by: m.by,
-          difference_percent: diffPercent(techbarPrice, price),
-        });
+        // Plausibility guard. Two layers:
+        //  • Fuzzy (non-SKU) matches: store between 40% and 250% of Techbar.
+        //  • Even exact SKU matches: reject extreme gaps (an accessory whose
+        //    name carries the laptop's model is not a real -99% deal).
+        if (m.by === 'sku') {
+          if (ratio < 0.2 || ratio > 5) continue;
+        } else if (ratio < 0.4 || ratio > 2.5) {
+          continue;
+        }
+        const cur = byStore.get(m.product.store);
+        if (!cur || price < cur.price) {
+          byStore.set(m.product.store, {
+            name: m.product.store,
+            price,
+            url: m.product.url,
+            matched_by: m.by,
+            difference_percent: diffPercent(techbarPrice, price),
+          });
+        }
       }
     }
 
-    const stores = [...byStore.values()].sort(
-      (a, b) => (a.difference_percent ?? 0) - (b.difference_percent ?? 0),
-    );
-    const cheapest = stores.reduce(
-      (min, s) => (s.price < min.price ? s : min),
-      { price: Infinity },
-    );
+    // Stores sorted by price (cheapest first) so stores[0] is the best seller.
+    const stores = [...byStore.values()].sort((a, b) => a.price - b.price);
 
+    if (stores.length === 0) {
+      // No in-stock match anywhere — Techbar-only (only list ones Techbar stocks).
+      if (!isOutOfStock(tb.stock)) {
+        techbarOnly.push({
+          product: tb.name,
+          brand: tb.brand,
+          model: tb.model,
+          sku: tb.sku,
+          category: tb.category,
+          techbar_price: techbarPrice,
+          techbar_url: tb.url,
+          stock: tb.stock,
+        });
+      }
+      continue;
+    }
+
+    const cheapest = stores[0]; // cheapest by absolute price
     comparison.push({
       product: tb.name,
       brand: tb.brand,
@@ -153,26 +189,30 @@ export async function buildComparison() {
       category: tb.category,
       techbar_price: techbarPrice,
       techbar_url: tb.url,
-      cheapest_store: cheapest.name || null,
-      cheapest_price: Number.isFinite(cheapest.price) ? cheapest.price : null,
+      cheapest_store: cheapest.name,
+      cheapest_price: cheapest.price,
       stores,
     });
   }
 
-  comparison.sort((a, b) => (a.stores[0]?.difference_percent ?? 0) - (b.stores[0]?.difference_percent ?? 0));
-  log.ok(`built comparison for ${comparison.length} Techbar products`);
-  return comparison;
+  // Sort comparison so the biggest savings (cheapest vs Techbar) come first.
+  comparison.sort((a, b) => (a.cheapest_price - a.techbar_price) - (b.cheapest_price - b.techbar_price));
+  techbarOnly.sort((a, b) => (b.techbar_price || 0) - (a.techbar_price || 0));
+  log.ok(`comparison: ${comparison.length} matched, ${techbarOnly.length} Techbar-only`);
+  return { items: comparison, techbarOnly };
 }
 
 /** Build and persist techbar_comparison.json. */
 export async function runComparison() {
-  const comparison = await buildComparison();
+  const { items, techbarOnly } = await buildComparison();
   await writeJSON(paths.comparison, {
     generated_at: new Date().toISOString(),
     reference_store: 'Techbar',
-    formula: '((store_price - techbar_price) / techbar_price) * 100  (negative = cheaper than Techbar)',
-    total: comparison.length,
-    items: comparison,
+    note: 'Yalnız stokda olan məhsullarla müqayisə edilir.',
+    total: items.length,
+    techbar_only_total: techbarOnly.length,
+    items,
+    techbar_only: techbarOnly,
   });
-  return comparison;
+  return items;
 }

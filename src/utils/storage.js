@@ -27,19 +27,61 @@ export async function ensureDir(dir) {
 }
 
 export async function readJSON(filePath, fallback = null) {
+  let raw;
   try {
-    const raw = await fs.readFile(filePath, 'utf8');
-    return JSON.parse(raw);
+    raw = await fs.readFile(filePath, 'utf8');
   } catch (err) {
     if (err.code === 'ENOENT') return fallback;
     throw err;
   }
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    // A corrupt file (e.g. a write interrupted by a killed process) must not
+    // crash the API — fall back gracefully and recover via the next rebuild.
+    console.warn(`readJSON: corrupt JSON in ${filePath} (${err.message}) — using fallback`);
+    return fallback;
+  }
 }
+
+/**
+ * Atomic JSON write: serialise to a temp file in the same directory, then
+ * rename over the target. rename() is atomic, so a process killed mid-write can
+ * never leave a half-written (corrupt) JSON file behind.
+ *
+ * Windows caveat: when the project lives under OneDrive (or an antivirus is
+ * scanning, or the file is open for reading), the rename can briefly fail with
+ * EPERM/EBUSY while the file is locked. We retry a few times with backoff, and
+ * if it still won't rename, fall back to an in-place write (non-atomic, but the
+ * resilient reader recovers from any rare partial write on the next rebuild).
+ */
+const LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'EEXIST']);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function writeJSON(filePath, data) {
   await ensureDir(path.dirname(filePath));
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8');
-  return filePath;
+  const json = JSON.stringify(data, null, 2);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fs.writeFile(tmp, json, 'utf8');
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        await fs.rename(tmp, filePath);
+        return filePath;
+      } catch (err) {
+        if (!LOCK_CODES.has(err.code) || attempt === 5) {
+          if (!LOCK_CODES.has(err.code)) throw err;
+          break; // exhausted retries — fall back below
+        }
+        await sleep(80 * 2 ** attempt); // 80,160,320,640,1280 ms
+      }
+    }
+    // Fallback: write straight to the target (lock released slowly / OneDrive).
+    await fs.writeFile(filePath, json, 'utf8');
+    return filePath;
+  } finally {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+  }
 }
 
 function storeDir(slug) {

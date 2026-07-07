@@ -102,15 +102,16 @@ export async function scrapeTechbar(config, options = {}) {
 
   log.info('starting Techbar via WooCommerce Store API');
 
-  // The Store API hides out-of-stock products by default, so we explicitly
-  // sweep every stock status to capture the FULL catalogue (in-stock +
-  // out-of-stock + backorder). Dedupe by product id across the passes.
+  // Only in-stock products are wanted, and the Store API returns exactly those
+  // by default — so we sweep in-stock + backorder and skip out-of-stock
+  // entirely. This is both correct (no sold-out items) and much faster (Techbar
+  // has ~4.4k out-of-stock products we no longer fetch).
   const seenIds = new Set();
   let pagesScanned = 0;
   let expected = 0;
   const failed = []; // [stockStatus, page]
 
-  for (const stock of ['instock', 'outofstock', 'onbackorder']) {
+  for (const stock of ['instock', 'onbackorder']) {
     let totalPages = 1;
     let statusTotal = 0;
     for (let page = 1; page <= totalPages; page++) {
@@ -135,6 +136,7 @@ export async function scrapeTechbar(config, options = {}) {
           products.push(mapProduct(it, config.name));
         }
         pagesScanned++;
+        options.onProgress?.({ phase: 'fetching', saved: products.length, total: expected || null });
       } catch (err) {
         log.warn(`${stock} page ${page} failed: ${err.message}`);
         failed.push([stock, page]);

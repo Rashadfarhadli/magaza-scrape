@@ -24,13 +24,27 @@ export const api = {
     return request(`/products?${qs}`);
   },
   comparison: () => request('/comparison'),
+  techbarOnly: (params = {}) => {
+    const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null)).toString();
+    return request(`/comparison/techbar-only?${qs}`);
+  },
   statistics: (kind) => request(`/statistics/${kind}`),
   scrapeStats: () => request('/statistics/scrape'),
+  getSchedule: () => request('/schedule'),
+  setSchedule: (body) => request('/schedule', { method: 'POST', body: JSON.stringify(body) }),
+  runScheduleNow: () => request('/schedule/run-now', { method: 'POST' }),
+  stopScrape: () => request('/schedule/stop', { method: 'POST' }),
   priceAnalysis: () => request('/price-analysis'),
   export: () => request('/export', { method: 'POST' }),
+  rebuild: () => request('/rebuild', { method: 'POST' }),
   runStatus: () => request('/run/status'),
   run: (scrape = false) => request(`/run?scrape=${scrape}`, { method: 'POST' }),
   exportUrl: (file) => `/api/export/${file}`,
+
+  // On-demand per-store scrape
+  scrapeStores: () => request('/scrape/stores'),
+  scrapeStatus: () => request('/scrape/status'),
+  startScrape: (slug) => request(`/scrape/${slug}`, { method: 'POST' }),
 };
 
 export const fmtAzn = (n) =>

@@ -26,6 +26,7 @@ export const STORES = {
   // visible new / old prices.
   raptor: {
     slug: 'raptor',
+    httpOnly: true,
     name: 'Raptor',
     baseUrl: 'https://raptor.az',
     enabled: true,
@@ -42,7 +43,7 @@ export const STORES = {
       image: '.woocommerce-product-gallery__image img, .product-image img, figure img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability',
+      stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
       description: '.product-excerpt',
       // raptor publishes specs as a pipe-separated excerpt, not a table.
       specRow: 'table.shop_attributes tr, .woocommerce-product-attributes tr',
@@ -58,6 +59,7 @@ export const STORES = {
   // 20+ row table.
   icomp: {
     slug: 'icomp',
+    httpOnly: true,
     skipCategoryCrawl: true,
     name: 'iComp',
     baseUrl: 'https://icomp.az',
@@ -78,7 +80,7 @@ export const STORES = {
       image: '.product-image img, .swiper-slide img, img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability, .stok',
+      stock: '.stock-on, .stock-off, .stock, .availability',
       specRow: 'table tr, .specification tr, .xususiyyet tr, .char tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -113,7 +115,7 @@ export const STORES = {
       image: '.product-image img, .product-gallery img, img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability, .stok',
+      stock: '.stock-on, .stock-off, .stock, .availability',
       specRow: '.specification tr, table tr, .char tr, .xususiyyet tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -125,6 +127,7 @@ export const STORES = {
   // sitemap-posts.xml enumerates the catalogue (~9.3k). Price from JSON-LD.
   compstore: {
     slug: 'compstore',
+    httpOnly: true,
     skipCategoryCrawl: true,
     name: 'CompStore',
     baseUrl: 'https://compstore.az',
@@ -145,7 +148,7 @@ export const STORES = {
       image: '.product-image img, .swiper-slide img, img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability, .stok',
+      stock: '.stock-on, .stock-off, .stock, .availability',
       specRow: 'table tr, .specification tr, .xususiyyet tr, .char tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -157,6 +160,7 @@ export const STORES = {
   // requireProduct drops the category pages. Price from .price + JSON-LD.
   hypertitan: {
     slug: 'hypertitan',
+    httpOnly: true,
     skipCategoryCrawl: true,
     name: 'HyperTitan',
     baseUrl: 'https://hypertitan.az',
@@ -176,7 +180,7 @@ export const STORES = {
       image: '.image img, .product-image img, img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability',
+      stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
       specRow: '#tab-specification tr, table.attribute tr, table tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -209,7 +213,7 @@ export const STORES = {
       image: 'img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability',
+      stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
       specRow: 'table tr, .attribute tr, .specification tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -222,6 +226,7 @@ export const STORES = {
   // render settles; price is in utility-class elements, old price is struck.
   techevo: {
     slug: 'techevo',
+    navTimeout: 60000,
     name: 'TechEvo',
     baseUrl: 'https://techevo.az',
     enabled: true,
@@ -241,7 +246,7 @@ export const STORES = {
       image: 'img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability',
+      stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
       specRow: 'table tr, .specification tr, .attribute tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -253,6 +258,7 @@ export const STORES = {
   // by product-sitemap.xml / 2 / 3 (~3k items). Price from .amount + JSON-LD.
   noutbuklar: {
     slug: 'noutbuklar',
+    navTimeout: 60000,
     name: 'Noutbuklar',
     baseUrl: 'https://noutbuklar.az',
     enabled: true,
@@ -277,7 +283,7 @@ export const STORES = {
       image: '.woocommerce-product-gallery__image img, figure img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability',
+      stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
       specRow: '.woocommerce-product-attributes tr, table.shop_attributes tr, table tr',
       specKey: 'th, td:first-child',
       specValue: 'td:last-child',
@@ -294,6 +300,8 @@ export const STORES = {
   // productUrlRegex. Pagination ?page=N. Price .price-new (+ .price-old).
   notecomp: {
     slug: 'notecomp',
+    httpOnly: true,
+    navTimeout: 60000,
     name: 'NoteComp',
     baseUrl: 'https://notecomp.az',
     enabled: true,
@@ -328,7 +336,7 @@ export const STORES = {
       image: '.image img, .product-image img, .thumbnail img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability',
+      stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
       specRow: '#tab-specification tr, .table-specification tr, table.attribute tr, table tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -341,6 +349,8 @@ export const STORES = {
   // via the category menu with ?page=N pagination. Price .price-new + JSON-LD.
   aztechshop: {
     slug: 'aztechshop',
+    httpOnly: true,
+    navTimeout: 60000,
     name: 'AzTechShop',
     baseUrl: 'https://aztechshop.az',
     enabled: true,
@@ -357,12 +367,14 @@ export const STORES = {
       productCard: '.product-layout, .product-thumb, .product-item, a[href$=".html"]',
       productLink: 'a[href$=".html"]',
       name: 'h1, .product-title',
-      price: '.price-new, .product-price .price-new, h2.price, .price-normal, .price',
-      oldPrice: '.price-old, del',
+      // The main product price is .product-page__price (matches JSON-LD).
+      // .price-new is a DIFFERENT/stale block on this theme — do NOT use it.
+      price: '.product-page__price',
+      oldPrice: '.product-page__old-price, .old-price',
       image: '.image img, .product-image img, .thumbnail img, .swiper-slide img',
       sku: '.sku, [itemprop="sku"]',
       brand: '.brand, [itemprop="brand"]',
-      stock: '.stock, .availability',
+      stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
       specRow: '#tab-specification tr, .table-specification tr, table.attribute tr, table tr',
       specKey: 'td:first-child, th',
       specValue: 'td:last-child',
@@ -389,7 +401,7 @@ export const TECHBAR = {
     image: '.image img, img',
     sku: '.sku, [itemprop="sku"]',
     brand: '.brand, [itemprop="brand"]',
-    stock: '.stock, .availability',
+    stock: '.out-of-stock-message, .stock.out-of-stock, .stock, .availability',
     specRow: 'table tr, .attribute tr',
     specKey: 'td:first-child, th',
     specValue: 'td:last-child',
